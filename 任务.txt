@@ -1,0 +1,598 @@
+1CSV 字段说明
+paramentset.xlsx中包含本模板所有的几何参数。design_150.csv中包含本次测试所改变的参数，未提到即没有改变。
+
+row_id                      # CSV 行唯一编号
+pdf_path                    # 该行对应的 PDF 文件路径：D:\sdfdata\prossed
+disk_type                   # 本次测试全部是HPT
+material_id                 #Inco718
+speed_rpm                   # 11292rpm
+temperature_c               # 轮缘温度650摄氏度
+r_bore_mm                   # 已提供
+r_outer_mm                  # 已提供
+z_rim_mm                  # 已提供
+z_bore_mm                  # 已提供
+scale_factor                # 需要根据PDF中盘的上下间距以及对应csv中r_bore和r_outer做缩放。
+pdf_origin_x                # 没有，需由标尺/边界推断，pdf中有一个平面直角坐标系。
+pdf_origin_y                # 没有，需由对称轴/标尺推断
+hub_r_end_mm                # hub 结束半径；r_bore2_mm  
+web_r_start_mm              # web 起始半径；本例子没有
+web_r_end_mm                # web 结束半径，本例子没有
+rim_r_start_mm              # rim 起始半径r_outer2_mm      
+
+
+
+2.PDF是矢量图，是NX原生导出的。
+每个PDF包含：一个基准坐标系（xy平面直角坐标系）和一个闭合的子午面。
+PDF 页面内轮廓位置固定。但是要准备位置不固定的版本。
+PDF 坐标 x 对应轴向z
+PDF 坐标 y 对应r。
+原点有圈+号表示。
+
+
+sample_id沿用PDF和csv命名。
+sample_id = S_PDF_{row_id:06d}
+geometry_id = G_PDF_{row_id:06d}
+condition_id = C_{material_id}_RPM{speed_rpm}_T{temperature_c}_OR{r_outer_mm}_BR{r_bore_mm}
+
+
+3.项目目录：
+data/
+  raw/
+    pdf/                         # 放 150 个 PDF，在prosessed里面
+    param_table.csv              # 你提供参数表
+    field_mapping.yaml           # 你提供或让 Codex 根据 CSV 列名生成草案
+  processed/
+    condition_specs.jsonl        # Codex 生成
+    meridian_samples/            # Codex 生成 .npz
+    meridian_index.csv           # Codex 生成
+  reports/
+    figures/
+      pdf_contour_overlay/       # Codex 生成：PDF 提取轮廓叠加图
+      sdf_preview/               # Codex 生成：SDF heatmap
+      semantic_mask_preview/     # Codex 生成：mask 预览
+    data_quality_report.md       # Codex 生成
+scripts/
+  build_condition_specs.py
+  extract_pdf_contours.py
+  build_sdf_samples.py
+  run_quality_report.py
+  preview_samples.py
+configs/
+  dataset.yaml
+  field_mapping.yaml
+
+
+
+
+2.2CSV 读取与字段映射
+脚本需要读取 CSV
+检查必填列是否存在，不存在按默认值处理
+把中文列名映射到标准字段
+做单位转换
+生成 row_id/sample_id/condition_id
+缺失字段写 label_available 或 source.missing_fields
+
+
+### 2.3 ConditionSpec 生成：一些字段没有真实值但可以暂时默认
+
+每行 CSV 生成一个 `ConditionSpec`，保存到 `data/processed/condition_specs.jsonl`。
+
+标准结构：condition_spec = {
+    "condition_id": "...",          # 自动生成：由材料、转速、温度、外半径、内孔半径拼接
+    "sample_id": "...",             # 自动生成：与 CSV 行/PDF 一一对应
+    "source_pdf_path": "...",        # 自动生成：由 CSV pdf_path 解析为绝对或相对路径
+    "csv_row_id": "...",            # 自动生成：来自 CSV row_id 或行号
+    "disk_type": "...",             # 来自 CSV；没有则 dataset.yaml 默认值
+    "material_id": "...",           # 来自 CSV；没有则 MAT_PLACEHOLDER
+    "speed_rpm":           # 来自 CSV；没有则 None
+    "omega_rad_s":    # 自动计算：2*pi*speed_rpm/60；speed 缺失则 None
+    "temperature_c": 650.0,         # 来自 CSV；没有则 None
+    "r_bore_mm":           # 来自 CSV 或模板参数计算
+    "r_outer_mm":             # 来自 CSV 或模板参数计算
+    "z_width_mm":           # 来自 CSV 或模板参数计算
+    "semantic_regions": [...],      # 来自 CSV 分区字段或规则推导
+    "pdf_transform": {...},         # 来自 CSV 或标尺推断，用于 PDF 坐标到 r-z 坐标
+    "hard_constraints": {...},      # 来自 dataset.yaml 默认值 + CSV 尺寸约束
+    "units": {...},                 # 来自 dataset.yaml 固定配置
+    "source": {...},                # 自动生成：记录 CSV、PDF、模板版本、字段缺失情况
+    "version": "condition_v0.1"
+}
+
+
+自动做：
+字段映射
+类型转换
+单位转换
+condition_id 生成
+JSONL 导出
+缺失字段报告
+
+
+
+
+（三）轮廓提取：打开 PDF
+读取页面 drawing paths
+分辨子午面和坐标系
+保留主轮廓线
+把 path 中 line/curve 转成密集采样点
+合并相邻线段
+排序成闭合轮廓
+转换 PDF 坐标到 r-z 坐标
+输出 raw_contour_points
+
+
+def extract_vector_contour_from_pdf(pdf_path, cfg):
+    """从矢量 PDF 提取轮廓点，返回 PDF 坐标下的闭合 polyline。"""
+
+def sample_pdf_path(path, n_per_curve):
+    """把 PDF 的 line/cubic bezier 等路径采样成点。"""
+
+def filter_drawing_paths(paths, cfg):
+    """按颜色、线宽、bbox、长度、闭合性过滤非轮廓 path。"""
+
+def order_and_close_contour(points):
+    """把提取到的散点/线段排序为闭合轮廓。"""
+
+
+此后。PDF 坐标到真实 r-z 坐标
+
+
+pdf_transform = {
+    "method": "scale_origin",        # 确认：scale_origin / bbox_fit / calibration_points
+    "scale_x_mm_per_pdf": 1.0,       # 来自 CSV 或由标尺点计算
+    "scale_y_mm_per_pdf": 1.0,       # 来自 CSV 或由标尺点计算
+    "origin_pdf_x": 0.0,             # PDF 中 r=0 或 r_min 的 x 坐标
+    "origin_pdf_y": 0.0,             # PDF 中 z=0 的 y 坐标
+    "r_offset_mm": 0.0,              # 如果 origin 对应 r_min 而不是 r=0，在这里补偿
+    "z_offset_mm": 0.0
+}
+
+r_mm = r_offset_mm + (pdf_x - origin_pdf_x) * scale_x_mm_per_pdf
+z_mm = z_offset_mm + sign_y * (pdf_y - origin_pdf_y) * scale_y_mm_per_pdf
+sign_y = -1 if flip_y else +1
+
+## 4. M2 核心数据生成
+
+### 4.1 raw_contour_points
+
+从 PDF 提取后，必须保存：
+
+```text
+raw_contour_points: float[N, 2]   # r,z 真实坐标，单位 mm，闭合轮廓
+pdf_contour_points: float[N, 2]   # 可选，PDF 原始坐标，便于调试
+contour_source: vector/raster     # 记录提取方式
+contour_extract_version           # 记录提取脚本版本
+```
+
+质量要求：
+
+```text
+点数足够密，建议 N = 400
+首尾闭合，首尾距离小于 1 个真实坐标像素尺度
+轮廓无明显锯齿和尺寸文字干扰
+坐标单位必须是 mm
+r 坐标必须非负
+```
+
+### 4.2 SDF 生成
+
+SDF 不从 CSV 生成，而从 `raw_contour_points` 生成：
+
+```text
+raw_contour_points
+-> polygon
+-> grid(r,z)
+-> signed distance
+-> sdf2d_mm
+-> sdf2d_norm
+```
+
+推荐字段：
+
+```python
+sdf_record = {
+    "grid_shape": [256, 256],       # Codex 自动化：来自 dataset.yaml
+    "r_min_mm": 30.0,               # Codex 自动化：min(contour_r)-margin 或 condition.r_bore_mm-margin
+    "r_max_mm": 225.0,              # Codex 自动化：max(contour_r)+margin 或 condition.r_outer_mm+margin
+    "z_min_mm": -35.0,              # Codex 自动化：min(contour_z)-margin
+    "z_max_mm": 35.0,               # Codex 自动化：max(contour_z)+margin
+    "sdf_clip_mm": 12.0,            # 你配置：用于归一化
+    "sdf_sign": "inside_negative"   # 固定约定
+}
+```
+
+SDF 计算方法：
+
+```text
+每个网格点计算到 polygon 边界的距离
+polygon 内部为负
+polygon 外部为正
+sdf2d_norm = clip(sdf2d_mm / sdf_clip_mm, -1, 1)
+```
+
+Codex 可以自动化：
+
+```text
+生成 r_grid/z_grid
+计算 signed distance
+保存 sdf2d_mm/sdf2d_norm
+marching squares 反提取零等值线
+计算 SDF 零等值线与 PDF 轮廓误差
+```
+
+你需要确认：
+
+```text
+grid_shape 用 256 
+sdf_clip_mm 取合适数量
+bbox margin 取合适数量
+内部负、外部正是否与你后续模型一致
+```
+
+### 4.3 semantic_mask
+
+语义 mask 建议不要从 PDF 识别，而从 CSV/模板参数生成。
+
+流程：
+
+```text
+读取 semantic_regions
+对每个 grid point:
+  如果 sdf2d_mm >= 0: mask=0
+  如果 sdf2d_mm < 0: 根据 r_mm 所在区间赋 hub/web/rim/transition id
+```
+
+区域 id 建议固定：
+
+```text
+0 outside
+1 hub
+2 hub_web_transition
+3 web
+4 web_rim_transition
+5 rim
+```
+
+semantic_regions 示例：
+
+```python
+semantic_regions = [
+    {"id": 1, "name": "hub", "r_range_mm": [r_bore_mm, hub_r_end_mm]},
+    {"id": 2, "name": "hub_web_transition", "r_range_mm": [hub_r_end_mm, web_r_start_mm]},
+    {"id": 3, "name": "web", "r_range_mm": [web_r_start_mm, web_r_end_mm]},
+    {"id": 4, "name": "web_rim_transition", "r_range_mm": [web_r_end_mm, rim_r_start_mm]},
+    {"id": 5, "name": "rim", "r_range_mm": [rim_r_start_mm, r_outer_mm]},
+]
+```
+
+你需要手工确认：
+
+
+hub/web/rim 的分界半径来自 CSV 哪些列，或如何由模板参数计算（开头有提到，r_bore和rbore2,r_outer和router2）
+如果没有过渡区，允许 transition 宽度为 0
+
+
+Codex 可以自动化：
+
+```text
+根据 CSV 字段或默认规则生成 semantic_regions
+生成 semantic_mask
+统计每个区域像素覆盖率
+输出 semantic_mask 预览图
+```
+
+### 4.4 engineering_curves
+
+从 PDF 轮廓提取出的闭合 polygon 中，自动计算工程曲线：
+
+```text
+r_curve
+z_front(r)
+z_back(r)
+thickness(r)
+curvature_proxy(r)
+region_id(r)
+```
+
+难点：PDF 轮廓可能不是简单的上下两条函数曲线。如果同一个 r 对应多个 z，需要规则：
+
+```text
+z_front(r) = 该 r 切线与 polygon 内部交点中的最大 z
+z_back(r) = 该 r 切线与 polygon 内部交点中的最小 z
+thickness(r) = z_front(r) - z_back(r)
+```
+
+Codex 可以自动化：
+
+```text
+对统一 r_curve 逐点与 polygon 求交
+取最大/最小 z 得到前后边界
+计算 thickness
+计算 min/max thickness
+计算曲率代理
+```
+
+
+前后盘面方向就是 z 最大/最小
+
+
+## 5. M0/M2 字段设计
+
+### 5.1 ConditionSpec 字段
+
+每行 CSV/PDF 对应一个条件记录：
+
+```python
+ConditionSpec = {
+    "condition_id": str,        # Codex 生成：材料、工况、尺寸组合的唯一 id
+    "sample_id": str,           # Codex 生成：与 PDF 一一对应
+    "csv_row_id": str,          # 来自 CSV 或行号
+    "source_pdf_path": str,     # 来自 CSV pdf_path
+    "disk_type": str,           # 来自 CSV 或默认值
+    "material_id": str,         # 来自 CSV 或默认值
+    "speed_rpm": float | None,  # 来自 CSV
+    "omega_rad_s": float | None,# Codex 计算
+    "temperature_c": float | None,
+    "r_bore_mm": float,
+    "r_outer_mm": float,
+    "z_width_mm": float,
+    "semantic_regions": list,
+    "pdf_transform": dict,
+    "hard_constraints": dict,
+    "units": dict,
+    "source": dict,
+    "version": str
+}
+```
+
+你自己写/确认：
+
+```text
+CSV 字段映射
+材料占位库
+semantic_regions 规则
+pdf_transform 规则
+hard_constraints 默认阈值
+```
+
+Codex 自动化：
+
+```text
+读取 CSV
+生成 id
+做单位转换
+计算 omega
+生成 JSONL
+报告缺失字段
+```
+
+### 5.2 MeridianSample 字段
+
+每个 `.npz` 至少包含：
+
+```text
+sample_id                 # Codex 生成/来自 ConditionSpec
+condition_id              # Codex 生成/来自 ConditionSpec
+csv_row_id                # 来自 CSV
+source_pdf_path           # 来自 CSV
+raw_contour_points        # Codex 从 PDF 提取并坐标还原
+pdf_contour_points        # Codex 从 PDF 提取，保留原始 PDF 坐标，可选但推荐
+sdf2d_mm                  # Codex 从 raw_contour_points 计算
+sdf2d_norm                # Codex 归一化
+semantic_mask             # Codex 根据 semantic_regions + SDF 内部区域生成
+r_grid                    # Codex 根据 bbox 生成
+z_grid                    # Codex 根据 bbox 生成
+engineering_curves_json   # Codex 计算并序列化
+physics_summary_json      # Codex 计算低保真标量并序列化
+physics_points_json       # Codex 提取关键位置并序列化
+quality_report_json       # Codex 质量检查并序列化
+provenance_json           # Codex 记录脚本版本、PDF、CSV、提取方式
+```
+
+### 5.3 meridian_index.csv 字段
+
+索引表用于快速筛选样本。建议包含：
+
+```text
+sample_id
+condition_id
+csv_row_id
+source_pdf_path
+npz_path
+preview_path
+extract_method
+passed_quality
+reason_codes
+material_id
+speed_rpm
+temperature_c
+r_bore_mm
+r_outer_mm
+z_width_mm
+area_mm2
+volume_mm3
+min_thickness_mm
+max_width_mm
+sdf_zero_level_error_mm
+semantic_hub_coverage
+semantic_web_coverage
+semantic_rim_coverage
+mass_kg
+polar_inertia_kg_mm2
+sigma_vm_proxy_mpa
+risk_score_proxy
+dataset_version
+```
+
+## 6. 质量检查
+
+质量检查是这个路线的核心，因为 PDF 提取一定会有噪声。
+
+### 6.1 PDF 轮廓质量检查
+
+Codex 自动检查：
+
+```text
+PDF 文件是否存在
+是否成功提取轮廓
+轮廓是否闭合
+轮廓点数是否足够
+轮廓 bbox 是否与 CSV 尺寸比例一致
+是否有多个候选轮廓
+是否疑似提取到文字/尺寸线
+```
+
+失败 reason code：
+
+```text
+PDF_NOT_FOUND
+NO_CONTOUR_EXTRACTED
+MULTIPLE_CONTOURS_AMBIGUOUS
+CONTOUR_NOT_CLOSED
+TOO_FEW_CONTOUR_POINTS
+PDF_BBOX_MISMATCH
+TEXT_OR_DIMENSION_LINE_INCLUDED
+```
+
+### 6.2 几何质量检查
+
+Codex 自动检查：
+
+```text
+polygon 是否 valid
+是否自交
+r 是否非负
+r_min/r_max 是否接近 CSV 的 r_bore/r_outer
+z 宽度是否接近 CSV 的 z_width
+最小厚度是否超过阈值
+是否存在同一 r 多段材料区
+```
+
+失败 reason code：
+
+```text
+INVALID_POLYGON
+SELF_INTERSECTION
+NEGATIVE_RADIUS
+BORE_RADIUS_MISMATCH
+OUTER_RADIUS_MISMATCH
+WIDTH_MISMATCH
+TOO_THIN
+MULTI_INTERVAL_AT_R
+```
+
+### 6.3 SDF 质量检查
+
+Codex 自动检查：
+
+```text
+SDF 内外符号是否正确
+SDF 零等值线能否提取
+SDF 零等值线与 raw_contour_points 误差
+轮廓是否贴近 grid 边界
+内部区域像素数是否足够
+```
+
+失败 reason code：
+
+```text
+SDF_SIGN_ERROR
+SDF_ZERO_CONTOUR_FAILED
+SDF_RECON_ERROR_HIGH
+CONTOUR_TOUCHES_GRID_BOUNDARY
+TOO_FEW_INSIDE_PIXELS
+```
+
+### 6.4 语义 mask 检查
+
+Codex 自动检查：
+
+```text
+semantic_regions 半径是否递增
+semantic_regions 是否覆盖 r_bore 到 r_outer
+hub/web/rim 是否都有内部像素
+mask 是否只在 sdf<0 内部赋非零值
+```
+
+失败 reason code：
+
+```text
+INVALID_SEMANTIC_REGION_ORDER
+SEMANTIC_REGION_GAP
+MISSING_HUB_PIXELS
+MISSING_WEB_PIXELS
+MISSING_RIM_PIXELS
+MASK_OUTSIDE_BODY
+```
+
+## 7. 物理标签第一版
+
+第一版只做低保真标签，目的是测试数据管线和后续代理输入。
+
+Codex 自动计算：
+
+```text
+area_mm2                         # polygon 面积
+volume_mm3                       # 旋转体积分 2*pi*∫r dA
+mass_kg                          # rho * volume
+polar_inertia_kg_mm2             # 2*pi*rho*∫r^3 dA
+min_thickness_mm                 # min thickness(r)
+max_thickness_mm                 # max thickness(r)
+sigma_vm_proxy_mpa               # 工程风险代理，不当真实应力
+risk_score_proxy                 # 归一化风险分数
+max_risk_point                   # sigma proxy 最大位置
+min_thickness_point              # 最小厚度位置
+```
+
+你需要提供：
+
+```text
+材料密度 rho
+若没有真实材料，先用占位材料库
+stress_limit_mpa 默认值或每个材料的许用值
+风险代理公式是否接受当前 smoke-test 版本
+```
+
+## 8. 预览图与人工复核
+
+Codex 必须输出每个样本的预览图：
+
+```text
+1_pdf_contour_overlay.png     # PDF 原图/渲染图 + 提取轮廓叠加
+2_rz_contour.png              # 真实 r-z 坐标下的闭合轮廓
+3_sdf_heatmap.png             # sdf2d_norm heatmap
+4_sdf_zero_overlay.png        # SDF 零等值线 + raw_contour_points
+5_semantic_mask.png           # semantic_mask
+6_curves.png                  # thickness(r), sigma_proxy(r)
+```
+
+用户需要做：
+
+```text
+先抽查 10 个样本
+确认 PDF 轮廓没有提取到文字/尺寸线
+确认 r-z 坐标方向正确
+确认内孔/外径/宽度与 CSV 对得上
+确认 semantic mask 的 hub/web/rim 分区大体合理
+```
+
+Codex 可以做：
+
+```text
+批量生成预览图
+把失败样本单独列入 report
+在 data_quality_report.md 中插入 Top 20 失败样本链接
+```
+
+****完成后需要满足：150 个 PDF 都有处理状态：passed 或 failed，不能 silent skip
+每个 passed 样本都有 npz、index 记录和预览图
+每个 failed 样本都有 reason_codes
+随机抽查 10 个样本，PDF 轮廓提取正确
+随机抽查 10 个样本，r_bore/r_outer/z_width 与 CSV 误差在阈值内
+SDF 零等值线与 raw_contour_points 平均误差 < 1-2 个网格尺寸
+semantic_mask 不越出 SDF 内部区域
+hub/web/rim 至少有合理像素覆盖
+condition_specs.jsonl 可以完整追溯到 CSV 行和 PDF 文件
+meridian_index.csv 可以按 passed_quality、reason_codes、尺寸、风险排序筛选。
+
+
